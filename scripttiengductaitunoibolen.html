@@ -1,0 +1,371 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"/>
+<title>Học qua file MP3/MP4 với Phụ đề (DE + VI)</title>
+<style>
+    body { font-family: Arial, sans-serif; }
+    #player-container { margin-bottom: 15px; }
+    #media-player { width: 100%; max-width: 640px; }
+    #transcript { max-width: 800px; margin: 0 auto; }
+    .line { padding: 8px; border-bottom: 1px solid #ccc; cursor: pointer; position: relative; }
+    .line:hover { background-color: #eef; }
+    .user { font-weight: bold; }
+    .machine { color: gray; margin-left: 10px; }
+    .line[contenteditable="true"] { background-color: #ffffcc; outline: 1px dashed #999; }
+    .highlight { background-color: #d1ecf1 !important; }
+    .record-btn {
+      position: absolute; right: 10px; top: 8px; background: #2196f3; color: white;
+      border: none; padding: 4px 8px; border-radius: 4px; cursor: pointer; font-size: 12px;
+    }
+    .result { margin-top: 5px; font-size: 13px; }
+    #toolbar {
+      display: none; position: absolute; background: #fff; border: 1px solid #ccc;
+      padding: 5px; z-index: 1000;
+    }
+    #controls {
+        position: fixed; bottom: 20px; right: 20px; z-index: 999;
+    }
+    #controls button {
+        padding: 10px 15px; background-color: #f44336; color: white;
+        border: none; border-radius: 8px; cursor: pointer; font-size: 14px; margin-left: 5px;
+    }
+</style>
+</head>
+<body>
+
+<div style="margin: 20px auto; max-width: 800px;">
+    <label for="mediaFileInput">📁 Chọn file MP3/MP4: <input id="mediaFileInput" type="file" accept="audio/mp3,audio/mpeg,video/mp4"/></label><br/><br/>
+    <label>📝 Deutsch Transcript: <textarea id="scriptDE" rows="6" style="width: 100%;"></textarea></label><br/><br/>
+    <label>🇻🇳 Vietnamese Transcript: <textarea id="scriptVI" rows="6" style="width: 100%;"></textarea></label><br/><br/>
+    <br/>
+    <button onclick="loadTranscript()">▶️ Tải Phụ đề</button><br/>
+    <button onclick="saveScripts()">💾 Lưu Script</button>
+    <br/><br/>
+    <label>📂 Tải Script đã lưu (.json):
+      <input type="file" id="loadFileInput" accept=".json" onchange="loadScriptFile(event)">
+    </label>
+</div>
+
+<div id="player-container" style="max-width: 800px; margin: 20px auto; text-align: center;">
+    <video id="media-player" controls></video>
+</div>
+
+<h3>Transcript (DE + VI)</h3>
+<div id="toolbar">
+    <button onclick="execCmd('bold')"><b>B</b></button>
+    <button onclick="execCmd('italic')"><i>I</i></button>
+    <button onclick="execCmd('underline')"><u>U</u></button>
+    <input onchange="execCmd('foreColor', this.value)" type="color"/>
+</div>
+
+<div id="transcript"></div>
+
+<div id="controls">
+    <button id="togglePause">Play</button>
+</div>
+
+<script>
+  let player = document.getElementById('media-player');
+  let transcriptData = [];
+  let userScrolling = false;
+  let scrollTimeout = null;
+
+  // Tải file media người dùng chọn
+  document.getElementById('mediaFileInput').addEventListener('change', function(event) {
+    const file = event.target.files[0];
+    if (file) {
+      const fileURL = URL.createObjectURL(file);
+      player.src = fileURL;
+    }
+  });
+
+  // Gắn sự kiện cho trình phát
+  player.addEventListener('play', () => {
+    document.getElementById('togglePause').textContent = 'Pause';
+    requestAnimationFrame(trackCurrentLine);
+  });
+  player.addEventListener('pause', () => {
+    document.getElementById('togglePause').textContent = 'Play';
+  });
+  player.addEventListener('timeupdate', trackCurrentLine);
+
+  document.getElementById('togglePause').onclick = function () {
+      if (player.paused) {
+        player.play();
+      } else {
+        player.pause();
+      }
+  };
+
+  function trackCurrentLine() {
+    if (player.paused) return;
+    const currentTime = player.currentTime;
+    let currentId = null;
+    for (let i = 0; i < transcriptData.length; i++) {
+      const line = transcriptData[i];
+      if (currentTime >= line.time && (i === transcriptData.length - 1 || currentTime < transcriptData[i + 1].time)) {
+        currentId = line.id;
+        break;
+      }
+    }
+    document.querySelectorAll('.line').forEach(el => el.classList.remove('highlight'));
+    if (currentId && currentId.startsWith('de_')) {
+      const activeEl = document.getElementById(currentId);
+      if (activeEl) {
+        activeEl.classList.add('highlight');
+        if (!userScrolling) {
+          activeEl.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+    }
+    requestAnimationFrame(trackCurrentLine);
+  }
+
+  function parseTranscript(raw) {
+    const lines = raw.trim().split('\n');
+    const parsed = [];
+    let currentTime = null, currentText = [];
+    for (const line of lines) {
+      const match = line.match(/^(\d+):(\d{2})$/);
+      if (match) {
+        if (currentTime !== null && currentText.length)
+          parsed.push({ time: currentTime, text: currentText.join('<br>') });
+        currentTime = parseInt(match[1]) * 60 + parseInt(match[2]);
+        currentText = [];
+      } else if (line.trim() !== '') {
+        currentText.push(line.trim());
+      }
+    }
+    if (currentTime !== null && currentText.length)
+      parsed.push({ time: currentTime, text: currentText.join('<br>') });
+    return parsed;
+  }
+
+  function createLineCard(id, time, fallbackText, className) {
+    const div = document.createElement('div');
+    div.className = `line ${className}`;
+    div.dataset.time = time;
+    div.id = id;
+    div.innerHTML = fallbackText;
+    div.onclick = () => { player.currentTime = time; };
+
+    if (className === 'user') {
+      const btn = document.createElement('button');
+      btn.className = 'record-btn';
+      btn.textContent = '🎤';
+      btn.onclick = (e) => {
+        e.stopPropagation();
+        startSpeechRecognition(div, fallbackText);
+      };
+      div.appendChild(btn);
+    }
+    return div;
+  }
+
+  function loadTranscript() {
+    const rawDE = document.getElementById('scriptDE').value.trim();
+    const rawVI = document.getElementById('scriptVI').value.trim();
+    const de = parseTranscript(rawDE);
+    const vi = parseTranscript(rawVI);
+    const transcript = document.getElementById('transcript');
+    transcript.innerHTML = '';
+    transcriptData = [];
+
+    let i_de = 0, i_vi = 0;
+    while(i_de < de.length || i_vi < vi.length) {
+        const line_de = de[i_de];
+        const line_vi = vi[i_vi];
+
+        if(line_de && (!line_vi || line_de.time <= line_vi.time)) {
+            const text = `[${Math.floor(line_de.time / 60)}:${(line_de.time % 60).toString().padStart(2, '0')}] ${line_de.text}`;
+            const div = createLineCard('de_' + i_de, line_de.time, text, 'user');
+            transcript.appendChild(div);
+            transcriptData.push({ id: 'de_' + i_de, time: line_de.time });
+            i_de++;
+        } else if (line_vi) {
+            const text = `[VI] ${line_vi.text}`;
+            const div = createLineCard('vi_' + i_vi, line_vi.time, text, 'machine');
+            transcript.appendChild(div);
+            i_vi++;
+        }
+    }
+  }
+
+
+    document.getElementById('transcript').addEventListener('wheel', () => {
+        userScrolling = true;
+        clearTimeout(scrollTimeout);
+        scrollTimeout = setTimeout(() => userScrolling = false, 3000);
+    });
+
+    document.addEventListener('dblclick', e => {
+        if (e.target.classList.contains('line')) {
+            e.target.contentEditable = true;
+            e.target.focus();
+        }
+    });
+
+    document.addEventListener('mouseup', e => {
+        const sel = window.getSelection();
+        if (sel.toString().length > 0) {
+            const rect = sel.getRangeAt(0).getBoundingClientRect();
+            const toolbar = document.getElementById('toolbar');
+            toolbar.style.top = `${window.scrollY + rect.top - 40}px`;
+            toolbar.style.left = `${window.scrollX + rect.left}px`;
+            toolbar.style.display = 'block';
+        } else {
+            document.getElementById('toolbar').style.display = 'none';
+        }
+    });
+
+    function execCmd(cmd, value = null) {
+        document.execCommand(cmd, false, value);
+    }
+
+  function startSpeechRecognition(div, expectedText) {
+    if (!('webkitSpeechRecognition' in window) || !navigator.mediaDevices) {
+      alert('Trình duyệt của bạn không hỗ trợ nhận dạng giọng nói hoặc ghi âm.');
+      return;
+    }
+
+    const oldResult = div.querySelector('.result');
+    if (oldResult) oldResult.remove();
+    const oldPlayback = div.querySelector('.playback-container');
+    if (oldPlayback) oldPlayback.remove();
+
+    navigator.mediaDevices.getUserMedia({ audio: true })
+      .then(stream => {
+        const mediaRecorder = new MediaRecorder(stream);
+        const audioChunks = [];
+        mediaRecorder.ondataavailable = event => audioChunks.push(event.data);
+
+        mediaRecorder.onstop = () => {
+          const audioBlob = new Blob(audioChunks, { type: 'audio/wav' });
+          const audioUrl = URL.createObjectURL(audioBlob);
+          const playbackContainer = document.createElement('div');
+          playbackContainer.className = 'playback-container';
+          const listenButton = document.createElement('button');
+          listenButton.textContent = '▶️ Nghe lại';
+          listenButton.onclick = () => new Audio(audioUrl).play();
+          playbackContainer.appendChild(listenButton);
+          div.appendChild(playbackContainer);
+        };
+        mediaRecorder.start();
+
+        const recognition = new webkitSpeechRecognition();
+        recognition.lang = 'de-DE';
+        recognition.interimResults = false;
+        recognition.maxAlternatives = 1;
+        recognition.start();
+
+        recognition.onend = () => {
+          mediaRecorder.stop();
+          stream.getTracks().forEach(track => track.stop());
+        };
+
+        recognition.onresult = function(event) {
+          const spokenText = event.results[0][0].transcript;
+          const cleanExpected = expectedText.replace(/\[.*?\]/g, '').trim();
+          const score = similarity(spokenText.toLowerCase(), cleanExpected.toLowerCase());
+          const resultEl = document.createElement('div');
+          resultEl.className = 'result';
+          resultEl.innerHTML = `Bạn nói: "<em>${spokenText}</em>" → Tương đồng: <b>${Math.round(score * 100)}%</b>`;
+          div.appendChild(resultEl);
+        };
+
+        recognition.onerror = function(event) {
+          alert('Lỗi nhận dạng giọng nói: ' + event.error);
+          mediaRecorder.stop();
+        };
+      })
+      .catch(err => {
+        alert('Không thể truy cập micro. Vui lòng cấp quyền.');
+        console.error("Lỗi truy cập micro:", err);
+      });
+  }
+
+  function similarity(s1, s2) {
+    let longer = s1, shorter = s2;
+    if (s1.length < s2.length) { [longer, shorter] = [s2, s1]; }
+    const longerLength = longer.length;
+    if (longerLength === 0) return 1.0;
+    return (longerLength - editDistance(longer, shorter)) / longerLength;
+  }
+
+  function editDistance(s1, s2) {
+    s1 = s1.toLowerCase(); s2 = s2.toLowerCase();
+    const costs = [];
+    for (let i = 0; i <= s1.length; i++) {
+      let lastValue = i;
+      for (let j = 0; j <= s2.length; j++) {
+        if (i === 0) costs[j] = j;
+        else if (j > 0) {
+          let newValue = costs[j - 1];
+          if (s1.charAt(i - 1) !== s2.charAt(j - 1))
+            newValue = Math.min(Math.min(newValue, lastValue), costs[j]) + 1;
+          costs[j - 1] = lastValue;
+          lastValue = newValue;
+        }
+      }
+      if (i > 0) costs[s2.length] = lastValue;
+    }
+    return costs[s2.length];
+  }
+
+  function saveScripts() {
+    const lines = document.querySelectorAll('.line');
+    const deChunks = [], viChunks = [];
+
+    for (const line of lines) {
+        const time = parseInt(line.dataset.time || '0');
+        const minutes = Math.floor(time / 60);
+        const seconds = (time % 60).toString().padStart(2, '0');
+
+        let content = line.innerHTML
+          .replace(/<button[^>]*>.*?<\/button>/g, '')
+          .replace(/<div class="result">.*?<\/div>/g, '')
+          .replace(/<div class="playback-container">.*?<\/div>/g, '')
+          .replace(/<br\s*\/?>/gi, '\n')
+          .replace(/<[^>]+>/g, '')
+          .replace(/\[\d+:\d+\]/g, '')
+          .replace(/\[VI\]/g, '')
+          .replace(/\n{2,}/g, '\n').trim();
+
+        const block = `${minutes}:${seconds}\n${content}`;
+        if (line.classList.contains('user')) deChunks.push(block);
+        else if (line.classList.contains('machine')) viChunks.push(block);
+    }
+
+    const blob = new Blob([JSON.stringify({
+        deText: deChunks.join('\n\n'),
+        viText: viChunks.join('\n\n')
+    }, null, 2)], { type: 'application/json' });
+
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `transcript_local_file.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+  }
+
+  function loadScriptFile(event) {
+    const file = event.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = function(e) {
+      try {
+        const data = JSON.parse(e.target.result);
+        document.getElementById('scriptDE').value = data.deText || '';
+        document.getElementById('scriptVI').value = data.viText || '';
+      } catch (err) {
+        alert('File JSON không hợp lệ.');
+      }
+    };
+    reader.readAsText(file);
+  }
+</script>
+
+</body>
+</html>
